@@ -637,39 +637,49 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     public void setMetaKeyCaptureState(boolean enabled) {
+        // Prefer Samsung's API where it exists. Android's native keyboard capture makes One UI show
+        // a "press and hold Esc to close this app" message each time Esc is pressed.
+        if (requestSamsungMetaKeyEvent(enabled)) {
+            return;
+        }
+
         // Android has native keyboard capture support starting in API 36.1
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
             WindowManager.LayoutParams windowLayoutParams = getWindow().getAttributes();
             windowLayoutParams.setKeyboardCaptureEnabled(enabled);
             getWindow().setAttributes(windowLayoutParams);
         }
-        else {
-            // This uses custom APIs present on some Samsung devices to allow capture of
-            // meta key events while streaming.
-            try {
-                Class<?> semWindowManager = Class.forName("com.samsung.android.view.SemWindowManager");
-                Method getInstanceMethod = semWindowManager.getMethod("getInstance");
-                Object manager = getInstanceMethod.invoke(null);
+    }
 
-                if (manager != null) {
-                    Class<?>[] parameterTypes = new Class<?>[2];
-                    parameterTypes[0] = ComponentName.class;
-                    parameterTypes[1] = boolean.class;
-                    Method requestMetaKeyEventMethod = semWindowManager.getDeclaredMethod("requestMetaKeyEvent", parameterTypes);
-                    requestMetaKeyEventMethod.invoke(manager, this.getComponentName(), enabled);
-                }
-                else {
-                    LimeLog.warning("SemWindowManager.getInstance() returned null");
-                }
-            } catch (ClassNotFoundException ignored) {
-            } catch (NoSuchMethodException e) {
-                e.printStackTrace();
-            } catch (InvocationTargetException e) {
-                e.printStackTrace();
-            } catch (IllegalAccessException e) {
-                e.printStackTrace();
+    // This uses custom APIs present on some Samsung devices to allow capture of
+    // meta key events while streaming. Returns false if they aren't available.
+    private boolean requestSamsungMetaKeyEvent(boolean enabled) {
+        try {
+            Class<?> semWindowManager = Class.forName("com.samsung.android.view.SemWindowManager");
+            Method getInstanceMethod = semWindowManager.getMethod("getInstance");
+            Object manager = getInstanceMethod.invoke(null);
+
+            if (manager != null) {
+                Class<?>[] parameterTypes = new Class<?>[2];
+                parameterTypes[0] = ComponentName.class;
+                parameterTypes[1] = boolean.class;
+                Method requestMetaKeyEventMethod = semWindowManager.getDeclaredMethod("requestMetaKeyEvent", parameterTypes);
+                requestMetaKeyEventMethod.invoke(manager, this.getComponentName(), enabled);
+                return true;
             }
+            else {
+                LimeLog.warning("SemWindowManager.getInstance() returned null");
+            }
+        } catch (ClassNotFoundException ignored) {
+        } catch (NoSuchMethodException e) {
+            e.printStackTrace();
+        } catch (InvocationTargetException e) {
+            e.printStackTrace();
+        } catch (IllegalAccessException e) {
+            e.printStackTrace();
         }
+
+        return false;
     }
 
     @Override
@@ -1346,6 +1356,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return (byte) modifierFlags;
     }
 
+    // Keyboards that advertise gamepad buttons may have Esc delivered to us as Back. Letting that
+    // through would close the stream, so send it to the host as Esc.
+    private static int getKeyboardKeyCode(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK &&
+                ControllerHandler.isKeyboardWithGamepadCapabilities(event.getDevice())) {
+            return KeyEvent.KEYCODE_ESCAPE;
+        }
+
+        return event.getKeyCode();
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         return handleKeyDown(event) || super.onKeyDown(keyCode, event);
@@ -1382,7 +1403,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         boolean handled = false;
 
-        if (ControllerHandler.isGameControllerDevice(event.getDevice())) {
+        if (ControllerHandler.shouldHandleAsControllerInput(event)) {
             // Always try the controller handler first, unless it's an alphanumeric keyboard device.
             // Otherwise, controller handler will eat keyboard d-pad events.
             if (controllerHandler != null) {
@@ -1392,8 +1413,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // Try the keyboard handler if it wasn't handled as a game controller
         if (!handled) {
+            int keyCode = getKeyboardKeyCode(event);
             // Let this method take duplicate key down events
-            if (handleSpecialKeys(event.getKeyCode(), true)) {
+            if (handleSpecialKeys(keyCode, true)) {
                 return true;
             }
 
@@ -1404,7 +1426,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             // We'll send it as a raw key event if we have a key mapping, otherwise we'll send it
             // as UTF-8 text (if it's a printable character).
-            short translated = keyboardTranslator.translate(event.getKeyCode(), event.getDeviceId());
+            short translated = keyboardTranslator.translate(keyCode, event.getDeviceId());
             if (translated == 0) {
                 // Make sure it has a valid Unicode representation and it's not a dead character
                 // (which we don't support). If those are true, we can send it as UTF-8 text.
@@ -1426,7 +1448,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             conn.sendKeyboardInput(translated, KeyboardPacket.KEY_DOWN, getModifierState(event),
-                    keyboardTranslator.hasNormalizedMapping(event.getKeyCode(), event.getDeviceId()) ? 0 : MoonBridge.SS_KBE_FLAG_NON_NORMALIZED);
+                    keyboardTranslator.hasNormalizedMapping(keyCode, event.getDeviceId()) ? 0 : MoonBridge.SS_KBE_FLAG_NON_NORMALIZED);
         }
 
         return true;
@@ -1466,7 +1488,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         boolean handled = false;
-        if (ControllerHandler.isGameControllerDevice(event.getDevice())) {
+        if (ControllerHandler.shouldHandleAsControllerInput(event)) {
             // Always try the controller handler first, unless it's an alphanumeric keyboard device.
             // Otherwise, controller handler will eat keyboard d-pad events.
             if (controllerHandler != null) {
@@ -1476,7 +1498,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // Try the keyboard handler if it wasn't handled as a game controller
         if (!handled) {
-            if (handleSpecialKeys(event.getKeyCode(), false)) {
+            int keyCode = getKeyboardKeyCode(event);
+            if (handleSpecialKeys(keyCode, false)) {
                 return true;
             }
 
@@ -1485,7 +1508,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 return false;
             }
 
-            short translated = keyboardTranslator.translate(event.getKeyCode(), event.getDeviceId());
+            short translated = keyboardTranslator.translate(keyCode, event.getDeviceId());
             if (translated == 0) {
                 // If we sent this event as UTF-8 on key down, also report that it was handled
                 // when we get the key up event for it.
@@ -1494,7 +1517,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             conn.sendKeyboardInput(translated, KeyboardPacket.KEY_UP, getModifierState(event),
-                    keyboardTranslator.hasNormalizedMapping(event.getKeyCode(), event.getDeviceId()) ? 0 : MoonBridge.SS_KBE_FLAG_NON_NORMALIZED);
+                    keyboardTranslator.hasNormalizedMapping(keyCode, event.getDeviceId()) ? 0 : MoonBridge.SS_KBE_FLAG_NON_NORMALIZED);
         }
 
         return true;

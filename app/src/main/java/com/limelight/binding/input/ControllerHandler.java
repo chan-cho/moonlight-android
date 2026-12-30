@@ -366,6 +366,42 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         return device.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC;
     }
 
+    private static final int[] ALPHABET_KEYCODES = buildAlphabetKeycodes();
+
+    private static int[] buildAlphabetKeycodes() {
+        int[] keycodes = new int[KeyEvent.KEYCODE_Z - KeyEvent.KEYCODE_A + 1];
+        for (int i = 0; i < keycodes.length; i++) {
+            keycodes[i] = KeyEvent.KEYCODE_A + i;
+        }
+        return keycodes;
+    }
+
+    // Some Bluetooth keyboards also advertise gamepad buttons or joystick axes, which makes
+    // them look like game controllers. Real controllers don't have a full set of A-Z keys.
+    public static boolean isKeyboardWithGamepadCapabilities(InputDevice device) {
+        if (device == null || device.isVirtual() || !isGameControllerDevice(device)) {
+            return false;
+        }
+
+        for (boolean hasKey : device.hasKeys(ALPHABET_KEYCODES)) {
+            if (!hasKey) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static boolean shouldHandleAsControllerInput(KeyEvent event) {
+        InputDevice device = event.getDevice();
+        if (!isGameControllerDevice(device)) {
+            return false;
+        }
+
+        // Arrow keys and Back on a full keyboard are keyboard input, not D-pad and Select
+        return KeyEvent.isGamepadButton(event.getKeyCode()) || !isKeyboardWithGamepadCapabilities(device);
+    }
+
     public static short getAttachedControllerMask(Context context) {
         int count = 0;
         short mask = 0;
